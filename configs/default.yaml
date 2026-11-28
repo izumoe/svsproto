@@ -41,6 +41,7 @@ train:
   grad_clip: 1.0
   ema_decay: 0.999
   val_every: 500
+  media_every: 2000
   save_every: 2000
   log_every: 50
   num_workers: 2

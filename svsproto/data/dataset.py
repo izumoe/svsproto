@@ -30,9 +30,14 @@ class FeatureStats:
         return (mel_norm * self.mel_std[:, None] + self.mel_mean[:, None]).astype(np.float32)
 
     def normalize_controls(self, controls: np.ndarray) -> np.ndarray:
-        """Normalize [5, T] controls while keeping uv flag (index 1) binary in {0, 1}."""
+        """Normalize [5, T] controls, zero unvoiced breathiness, and clamp outliers."""
         out = (controls - self.ctrl_mean[:, None]) / self.ctrl_std[:, None]
+        uv_mask = controls[1] > 0.5
         out[1] = controls[1]
+        # Zero normalized breathiness on unvoiced frames so uv==0 doesn't inject +14sigma shocks
+        out[3] = np.where(uv_mask, out[3], 0.0)
+        for idx in (0, 2, 3, 4):
+            out[idx] = np.clip(out[idx], -5.0, 5.0)
         return out.astype(np.float32)
 
     def to_dict(self) -> dict[str, Any]:

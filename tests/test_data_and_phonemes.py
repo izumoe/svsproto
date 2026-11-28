@@ -100,6 +100,12 @@ def test_rasterize_phonemes_and_collate(tmp_path: Path) -> None:
     stats = FeatureStats.load(cache_dir / "stats.json")
     assert np.all(np.isfinite(stats.ctrl_mean)) and np.all(stats.ctrl_std > 0.0)
     assert stats.ctrl_mean[1] == 0.0 and stats.ctrl_std[1] == 1.0
+    # Unvoiced frames (uv=0, breathiness=1.0) must not inject +14sigma spikes
+    test_ctrl = np.array([[0.0, 0.0], [0.0, 1.0], [-20.0, -20.0], [1.0, 0.05], [-100.0, 100.0]], dtype=np.float32)
+    norm_ctrl = stats.normalize_controls(test_ctrl)
+    assert norm_ctrl[3, 0] == 0.0
+    for idx in (0, 2, 3, 4):
+        assert float(np.min(norm_ctrl[idx])) >= -5.0 and float(np.max(norm_ctrl[idx])) <= 5.0
     ds = CachedSVSDataset(cache_dir, split="train", max_frames=64)
     ds_ram = CachedSVSDataset(cache_dir, split="train", max_frames=64, cache_in_ram=True)
     assert ds_ram[0]["mel"].shape == ds[0]["mel"].shape

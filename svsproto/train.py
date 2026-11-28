@@ -18,7 +18,8 @@ from torch.utils.data import DataLoader
 from svsproto.config import Config, load_config
 from svsproto.data.dataset import CachedSVSDataset, FeatureStats, collate_svs_batch
 from svsproto.data.phonemes import PhonemeVocab
-from svsproto.features.mel import save_audio
+from svsproto.features.controls import extract_breathiness_and_tension
+from svsproto.features.mel import compute_mel_and_mag, save_audio
 from svsproto.model.flow_matching import RectifiedFlowAcousticModel
 from svsproto.vocoder.nsf_hifigan import NsfHifiGanVocoder
 
@@ -101,6 +102,31 @@ def _controls_to_f0_hz(controls_norm: np.ndarray, stats: FeatureStats) -> np.nda
     return np.where(uv, f0_hz, 0.0).astype(np.float32)
 
 
+def _save_mel_diff_png(path: Path, mel_gt: np.ndarray, mel_pred: np.ndarray) -> bool:
+    try:
+        import matplotlib
+
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+    except ImportError:
+        return False
+
+    diff = np.abs(mel_gt - mel_pred)
+    vmin = float(min(mel_gt.min(), mel_pred.min()))
+    vmax = float(max(mel_gt.max(), mel_pred.max()))
+    fig, axes = plt.subplots(3, 1, figsize=(10, 7), sharex=True)
+    axes[0].imshow(mel_gt, aspect="auto", origin="lower", vmin=vmin, vmax=vmax)
+    axes[0].set_title("GT Mel")
+    axes[1].imshow(mel_pred, aspect="auto", origin="lower", vmin=vmin, vmax=vmax)
+    axes[1].set_title("Pred Mel (4-step Euler)")
+    axes[2].imshow(diff, aspect="auto", origin="lower", vmin=0.0, vmax=max(float(diff.max()), 1e-3))
+    axes[2].set_title("|GT - Pred|")
+    plt.tight_layout()
+    fig.savefig(path, dpi=120)
+    plt.close(fig)
+    return True
+
+
 @torch.no_grad()
 def evaluate_and_render(
     ema_model: RectifiedFlowAcousticModel,
@@ -113,11 +139,14 @@ def evaluate_and_render(
     vocoder: NsfHifiGanVocoder | None = None,
     writer: Any | None = None,
     trackio_mod: Any | None = None,
+    render_media: bool = True,
 ) -> dict[str, float]:
     ema_model.eval()
     total_flow_loss = 0.0
     n_batches = 0
     step_l1: dict[int, list[float]] = {2: [], 4: [], 8: []}
+    low_l1: list[float] = []
+    high_l1: list[float] = []
     sample_batch: dict[str, Any] | None = None
 
     for b_idx, batch in enumerate(val_loader):
@@ -137,22 +166,30 @@ def evaluate_and_render(
             gen = torch.Generator(device=device).manual_seed(cfg.train.seed)
             fixed_noise = torch.randn(mel.shape, generator=gen, device=device, dtype=mel.dtype)
             mask_f = mask[:, None, :].to(mel.dtype)
-            denom = mask_f.sum() * mel.shape[1] + 1e-8
+            n_mels = mel.shape[1]
+            half_bins = n_mels // 2
+            denom = mask_f.sum() * n_mels + 1e-8
             for n_steps in (2, 4, 8):
                 pred = ema_model.sample(
                     ph_ids, ph_pos, ph_dur_log, controls, steps=n_steps, solver="euler", noise=fixed_noise
                 )
-                l1_val = float((torch.abs(pred - mel) * mask_f).sum() / denom)
-                step_l1[n_steps].append(l1_val)
+                abs_err = torch.abs(pred - mel) * mask_f
+                step_l1[n_steps].append(float(abs_err.sum() / denom))
+                if n_steps == 4:
+                    low_l1.append(float(abs_err[:, :half_bins, :].sum() / (mask_f.sum() * half_bins + 1e-8)))
+                    high_bins = n_mels - half_bins
+                    high_l1.append(float(abs_err[:, half_bins:, :].sum() / (mask_f.sum() * high_bins + 1e-8)))
 
     metrics = {
         "val_flow_loss": total_flow_loss / max(1, n_batches),
         "val_mel_l1_2step": float(np.mean(step_l1[2])) if step_l1[2] else 0.0,
         "val_mel_l1_4step": float(np.mean(step_l1[4])) if step_l1[4] else 0.0,
         "val_mel_l1_8step": float(np.mean(step_l1[8])) if step_l1[8] else 0.0,
+        "val_mel_l1_4step_low": float(np.mean(low_l1)) if low_l1 else 0.0,
+        "val_mel_l1_4step_high": float(np.mean(high_l1)) if high_l1 else 0.0,
     }
 
-    if vocoder is not None and sample_batch is not None:
+    if render_media and vocoder is not None and sample_batch is not None:
         sample_dir = out_dir / "samples" / f"step_{step:06d}"
         sample_dir.mkdir(parents=True, exist_ok=True)
         t_len = int(sample_batch["lengths"][0].item())
@@ -163,9 +200,9 @@ def evaluate_and_render(
         save_audio(sample_dir / "gt_vocoder.wav", gt_wav, cfg.audio.sample_rate)
         if writer is not None:
             writer.add_audio("val/gt_vocoder", torch.from_numpy(gt_wav).unsqueeze(0), step, sample_rate=cfg.audio.sample_rate)
-        trackio_audio: dict[str, Any] = {}
+        trackio_media: dict[str, Any] = {}
         if trackio_mod is not None:
-            trackio_audio["val/gt_vocoder"] = trackio_mod.Audio(
+            trackio_media["val/gt_vocoder"] = trackio_mod.Audio(
                 gt_wav, sample_rate=cfg.audio.sample_rate, format="wav"
             )
 
@@ -177,19 +214,29 @@ def evaluate_and_render(
         gen = torch.Generator(device=device).manual_seed(cfg.train.seed)
         noise_1 = torch.randn(1, cfg.audio.n_mels, t_len, generator=gen, device=device)
 
+        pred_4_mel: np.ndarray | None = None
+        pred_4_wav: np.ndarray | None = None
         for n_steps in (2, 4, 8):
             pred_norm = ema_model.sample(
                 ph_ids_1, ph_pos_1, ph_dur_1, ctrl_1, steps=n_steps, solver="euler", noise=noise_1
             )
             pred_mel = stats.denormalize_mel(pred_norm[0].cpu().numpy())
             pred_wav = vocoder.infer(pred_mel, f0_gt)
+            if n_steps == 4:
+                pred_4_mel = pred_mel
+                pred_4_wav = pred_wav
             save_audio(sample_dir / f"pred_{n_steps}step.wav", pred_wav, cfg.audio.sample_rate)
             if writer is not None:
                 writer.add_audio(f"val/pred_{n_steps}step", torch.from_numpy(pred_wav).unsqueeze(0), step, sample_rate=cfg.audio.sample_rate)
             if trackio_mod is not None:
-                trackio_audio[f"val/pred_{n_steps}step"] = trackio_mod.Audio(
+                trackio_media[f"val/pred_{n_steps}step"] = trackio_mod.Audio(
                     pred_wav, sample_rate=cfg.audio.sample_rate, format="wav"
                 )
+
+        if pred_4_mel is not None:
+            diff_png = sample_dir / "mel_diff.png"
+            if _save_mel_diff_png(diff_png, mel_gt, pred_4_mel) and trackio_mod is not None:
+                trackio_media["val/mel_diff"] = trackio_mod.Image(str(diff_png))
 
         # Independent slider sweeps at 4 steps
         sweeps = [
@@ -197,6 +244,7 @@ def evaluate_and_render(
             ("breathiness_+0.1", 3, 0.1 / stats.ctrl_std[3], 0.0),
             ("tension_+1.5", 4, 1.5 / stats.ctrl_std[4], 0.0),
         ]
+        sweep_wavs: dict[str, np.ndarray] = {}
         for label, c_idx, delta_norm, semi in sweeps:
             sw_ctrl = ctrl_1.clone()
             sw_ctrl[:, c_idx, :] = sw_ctrl[:, c_idx, :] + float(delta_norm)
@@ -206,15 +254,40 @@ def evaluate_and_render(
             sw_mel = stats.denormalize_mel(sw_norm[0].cpu().numpy())
             sw_f0 = np.where(f0_gt > 0, f0_gt * (2.0 ** (semi / 12.0)), 0.0).astype(np.float32)
             sw_wav = vocoder.infer(sw_mel, sw_f0)
+            sweep_wavs[label] = sw_wav
             save_audio(sample_dir / f"sweep_{label}.wav", sw_wav, cfg.audio.sample_rate)
             if writer is not None:
                 writer.add_audio(f"val/sweep_{label}", torch.from_numpy(sw_wav).unsqueeze(0), step, sample_rate=cfg.audio.sample_rate)
             if trackio_mod is not None:
-                trackio_audio[f"val/sweep_{label}"] = trackio_mod.Audio(
+                trackio_media[f"val/sweep_{label}"] = trackio_mod.Audio(
                     sw_wav, sample_rate=cfg.audio.sample_rate, format="wav"
                 )
-        if trackio_mod is not None and trackio_audio:
-            trackio_mod.log(trackio_audio, step=step)
+
+        if pred_4_wav is not None and "breathiness_+0.1" in sweep_wavs and "tension_+1.5" in sweep_wavs:
+            def _extract_bt(wav_arr: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+                _, mag = compute_mel_and_mag(wav_arr, cfg.audio)
+                n_cmp = min(mag.shape[1], f0_gt.shape[0])
+                return extract_breathiness_and_tension(
+                    mag[:, :n_cmp], f0_gt[:n_cmp], cfg.audio.sample_rate, cfg.audio.n_fft, cfg.audio.fmax
+                )
+
+            b_base, t_base = _extract_bt(pred_4_wav)
+            b_sw_b, t_sw_b = _extract_bt(sweep_wavs["breathiness_+0.1"])
+            b_sw_t, t_sw_t = _extract_bt(sweep_wavs["tension_+1.5"])
+            n_cmp = min(b_base.shape[0], b_sw_b.shape[0], b_sw_t.shape[0])
+            voiced = f0_gt[:n_cmp] > 0.0
+            if np.any(voiced):
+                metrics["val_sweep_delta_breath"] = float(np.mean(b_sw_b[:n_cmp][voiced] - b_base[:n_cmp][voiced]))
+                metrics["val_sweep_leak_tension_from_breath"] = float(
+                    np.mean(t_sw_b[:n_cmp][voiced] - t_base[:n_cmp][voiced])
+                )
+                metrics["val_sweep_delta_tension"] = float(np.mean(t_sw_t[:n_cmp][voiced] - t_base[:n_cmp][voiced]))
+                metrics["val_sweep_leak_breath_from_tension"] = float(
+                    np.mean(b_sw_t[:n_cmp][voiced] - b_base[:n_cmp][voiced])
+                )
+
+        if trackio_mod is not None and trackio_media:
+            trackio_mod.log(trackio_media, step=step)
 
     ema_model.train()
     return metrics
@@ -371,7 +444,7 @@ def train(
 
             scaler.scale(loss).backward()
             scaler.unscale_(optimizer)
-            torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.train.grad_clip)
+            grad_norm = float(torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.train.grad_clip))
             scaler.step(optimizer)
             scaler.update()
             scheduler.step()
@@ -385,7 +458,8 @@ def train(
                 eta_sec = float(cfg.train.total_steps - step) / max(steps_per_sec, 1e-6)
                 print(
                     f"step={step:06d}/{cfg.train.total_steps} loss={loss_info['loss']:.4f} "
-                    f"l1={loss_info['l1']:.4f} mse={loss_info['mse']:.4f} lr={lr_cur:.2e} "
+                    f"l1={loss_info['l1']:.4f} mse={loss_info['mse']:.4f} "
+                    f"gnorm={grad_norm:.2f} lr={lr_cur:.2e} "
                     f"speed={steps_per_sec:.2f}it/s eta={_format_duration(eta_sec)}",
                     flush=True,
                 )
@@ -397,6 +471,7 @@ def train(
                         "loss": loss_info["loss"],
                         "l1": loss_info["l1"],
                         "mse": loss_info["mse"],
+                        "grad_norm": grad_norm,
                         "lr": lr_cur,
                         "steps_per_sec": round(steps_per_sec, 4),
                     },
@@ -405,6 +480,7 @@ def train(
                     writer.add_scalar("train/loss", loss_info["loss"], step)
                     writer.add_scalar("train/l1", loss_info["l1"], step)
                     writer.add_scalar("train/mse", loss_info["mse"], step)
+                    writer.add_scalar("train/grad_norm", grad_norm, step)
                     writer.add_scalar("train/lr", lr_cur, step)
                 if trackio_mod is not None:
                     trackio_mod.log(
@@ -412,6 +488,7 @@ def train(
                             "train/loss": loss_info["loss"],
                             "train/l1": loss_info["l1"],
                             "train/mse": loss_info["mse"],
+                            "train/grad_norm": grad_norm,
                             "train/lr": lr_cur,
                             "train/steps_per_sec": round(steps_per_sec, 4),
                         },
@@ -419,6 +496,7 @@ def train(
                     )
 
             if step % cfg.train.val_every == 0 or step == cfg.train.total_steps:
+                render_media = (step % cfg.train.media_every == 0) or (step == cfg.train.total_steps)
                 val_metrics = evaluate_and_render(
                     ema_model,
                     val_loader,
@@ -430,27 +508,22 @@ def train(
                     vocoder=vocoder,
                     writer=writer,
                     trackio_mod=trackio_mod,
+                    render_media=render_media,
                 )
                 print(
                     f"[VAL step={step:06d}] flow_loss={val_metrics['val_flow_loss']:.4f} "
                     f"mel_l1(2/4/8)={val_metrics['val_mel_l1_2step']:.4f}/"
-                    f"{val_metrics['val_mel_l1_4step']:.4f}/{val_metrics['val_mel_l1_8step']:.4f}",
+                    f"{val_metrics['val_mel_l1_4step']:.4f}/{val_metrics['val_mel_l1_8step']:.4f} "
+                    f"(low={val_metrics['val_mel_l1_4step_low']:.4f}/high={val_metrics['val_mel_l1_4step_high']:.4f})",
                     flush=True,
                 )
                 _append_jsonl(metrics_path, {"type": "val", "step": step, **val_metrics})
                 if writer is not None:
-                    writer.add_scalar("val/flow_loss", val_metrics["val_flow_loss"], step)
-                    writer.add_scalar("val/mel_l1_2step", val_metrics["val_mel_l1_2step"], step)
-                    writer.add_scalar("val/mel_l1_4step", val_metrics["val_mel_l1_4step"], step)
-                    writer.add_scalar("val/mel_l1_8step", val_metrics["val_mel_l1_8step"], step)
+                    for k, v in val_metrics.items():
+                        writer.add_scalar(f"val/{k.removeprefix('val_')}", v, step)
                 if trackio_mod is not None:
                     trackio_mod.log(
-                        {
-                            "val/flow_loss": val_metrics["val_flow_loss"],
-                            "val/mel_l1_2step": val_metrics["val_mel_l1_2step"],
-                            "val/mel_l1_4step": val_metrics["val_mel_l1_4step"],
-                            "val/mel_l1_8step": val_metrics["val_mel_l1_8step"],
-                        },
+                        {f"val/{k.removeprefix('val_')}": v for k, v in val_metrics.items()},
                         step=step,
                     )
                 if val_metrics["val_flow_loss"] < best_val_loss:

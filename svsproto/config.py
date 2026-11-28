@@ -63,6 +63,7 @@ class TrainConfig:
     grad_clip: float = 1.0
     ema_decay: float = 0.999
     val_every: int = 500
+    media_every: int = 2000
     save_every: int = 2000
     log_every: int = 50
     num_workers: int = 2
