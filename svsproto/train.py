@@ -369,12 +369,17 @@ def train(
                         ckpt_dir / "best.pt",
                         model, ema_model, optimizer, scheduler, step, best_val_loss, cfg, vocab, stats,
                     )
-
-            if step % cfg.train.save_every == 0 or step == cfg.train.total_steps:
                 save_checkpoint(
                     ckpt_dir / "latest.pt",
                     model, ema_model, optimizer, scheduler, step, best_val_loss, cfg, vocab, stats,
                 )
+
+            if step % cfg.train.save_every == 0 or step == cfg.train.total_steps:
+                if not (step % cfg.train.val_every == 0 or step == cfg.train.total_steps):
+                    save_checkpoint(
+                        ckpt_dir / "latest.pt",
+                        model, ema_model, optimizer, scheduler, step, best_val_loss, cfg, vocab, stats,
+                    )
                 save_checkpoint(
                     ckpt_dir / f"step_{step:06d}.pt",
                     model, ema_model, optimizer, scheduler, step, best_val_loss, cfg, vocab, stats,
