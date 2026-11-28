@@ -216,6 +216,7 @@ def train(
     resume: Path | None = None,
     vocoder_dir: Path | None = None,
     device_str: str = "auto",
+    cache_in_ram: bool = True,
 ) -> Path:
     set_seed(cfg.train.seed)
     if device_str == "auto":
@@ -226,14 +227,29 @@ def train(
     vocab = PhonemeVocab.load(data_dir / "vocab.json")
     stats = FeatureStats.load(data_dir / "stats.json")
 
-    train_ds = CachedSVSDataset(data_dir, split="train", max_frames=cfg.train.max_frames, stats=stats, seed=cfg.train.seed)
-    val_ds = CachedSVSDataset(data_dir, split="val", max_frames=None, stats=stats, seed=cfg.train.seed)
+    train_ds = CachedSVSDataset(
+        data_dir,
+        split="train",
+        max_frames=cfg.train.max_frames,
+        stats=stats,
+        seed=cfg.train.seed,
+        cache_in_ram=cache_in_ram,
+    )
+    val_ds = CachedSVSDataset(
+        data_dir,
+        split="val",
+        max_frames=None,
+        stats=stats,
+        seed=cfg.train.seed,
+        cache_in_ram=cache_in_ram,
+    )
 
     train_loader = DataLoader(
         train_ds,
         batch_size=min(cfg.train.batch_size, len(train_ds)),
         shuffle=True,
-        num_workers=cfg.train.num_workers,
+        num_workers=0 if cache_in_ram else cfg.train.num_workers,
+        pin_memory=(device.type == "cuda"),
         collate_fn=collate_svs_batch,
         drop_last=False,
     )
@@ -298,12 +314,12 @@ def train(
                 train_iter = iter(train_loader)
                 batch = next(train_iter)
 
-            mel = batch["mel"].to(device)
-            ph_ids = batch["ph_ids"].to(device)
-            ph_pos = batch["ph_pos"].to(device)
-            ph_dur_log = batch["ph_dur_log"].to(device)
-            controls = batch["controls"].to(device)
-            mask = batch["mask"].to(device)
+            mel = batch["mel"].to(device, non_blocking=True)
+            ph_ids = batch["ph_ids"].to(device, non_blocking=True)
+            ph_pos = batch["ph_pos"].to(device, non_blocking=True)
+            ph_dur_log = batch["ph_dur_log"].to(device, non_blocking=True)
+            controls = batch["controls"].to(device, non_blocking=True)
+            mask = batch["mask"].to(device, non_blocking=True)
 
             optimizer.zero_grad(set_to_none=True)
             with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
@@ -401,6 +417,7 @@ def main() -> None:
     parser.add_argument("--steps", type=int, default=0, help="Override total_steps")
     parser.add_argument("--batch-size", type=int, default=0, help="Override batch_size")
     parser.add_argument("--num-workers", type=int, default=None)
+    parser.add_argument("--no-cache-in-ram", action="store_true", help="Read .npz files from disk every step")
     parser.add_argument("--device", type=str, default="auto")
     args = parser.parse_args()
 
@@ -419,6 +436,7 @@ def main() -> None:
         resume=args.resume,
         vocoder_dir=args.vocoder_dir,
         device_str=args.device,
+        cache_in_ram=not args.no_cache_in_ram,
     )
     print(f"Training complete. Best checkpoint: {best_ckpt}")
 

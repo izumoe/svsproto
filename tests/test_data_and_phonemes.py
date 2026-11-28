@@ -101,6 +101,9 @@ def test_rasterize_phonemes_and_collate(tmp_path: Path) -> None:
     assert np.all(np.isfinite(stats.ctrl_mean)) and np.all(stats.ctrl_std > 0.0)
     assert stats.ctrl_mean[1] == 0.0 and stats.ctrl_std[1] == 1.0
     ds = CachedSVSDataset(cache_dir, split="train", max_frames=64)
+    ds_ram = CachedSVSDataset(cache_dir, split="train", max_frames=64, cache_in_ram=True)
+    assert ds_ram[0]["mel"].shape == ds[0]["mel"].shape
+    assert ds_ram[0]["controls"].shape == ds[0]["controls"].shape
     items = [ds[0], ds[1]]
     batch = collate_svs_batch(items)
     assert batch["mel"].shape[0] == 2

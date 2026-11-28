@@ -74,6 +74,7 @@ class CachedSVSDataset(Dataset):
         max_frames: int | None = 512,
         stats: FeatureStats | None = None,
         seed: int = 42,
+        cache_in_ram: bool = False,
     ) -> None:
         self.data_dir = Path(data_dir)
         self.split = split
@@ -88,12 +89,20 @@ class CachedSVSDataset(Dataset):
             entries = json.load(f)
 
         self.entries: list[dict[str, Any]] = entries
+        self._ram_cache: list[dict[str, Any]] | None = None
+        if cache_in_ram:
+            if len(self.entries) > 20:
+                from tqdm import tqdm
+
+                it = tqdm(self.entries, desc=f"Caching {split} in RAM")
+            else:
+                it = self.entries
+            self._ram_cache = [self._load_entry(e) for e in it]
 
     def __len__(self) -> int:
         return len(self.entries)
 
-    def __getitem__(self, idx: int) -> dict[str, Any]:
-        entry = self.entries[idx]
+    def _load_entry(self, entry: dict[str, Any]) -> dict[str, Any]:
         npz_path = self.data_dir / entry["path"]
         with np.load(npz_path) as data:
             mel = data["mel"].astype(np.float32)  # [n_mels, T]
@@ -111,8 +120,22 @@ class CachedSVSDataset(Dataset):
                 axis=0,
             )
 
-        mel = self.stats.normalize_mel(mel)
-        controls = self.stats.normalize_controls(controls)
+        return {
+            "utt_id": entry["utt_id"],
+            "mel": self.stats.normalize_mel(mel),
+            "ph_ids": ph_ids,
+            "ph_pos": ph_pos,
+            "ph_dur_log": ph_dur_log,
+            "controls": self.stats.normalize_controls(controls),
+        }
+
+    def __getitem__(self, idx: int) -> dict[str, Any]:
+        item = self._ram_cache[idx] if self._ram_cache is not None else self._load_entry(self.entries[idx])
+        mel = item["mel"]
+        ph_ids = item["ph_ids"]
+        ph_pos = item["ph_pos"]
+        ph_dur_log = item["ph_dur_log"]
+        controls = item["controls"]
 
         t_len = mel.shape[1]
         if self.max_frames is not None and t_len > self.max_frames:
@@ -125,12 +148,12 @@ class CachedSVSDataset(Dataset):
             controls = controls[:, start:end]
 
         return {
-            "utt_id": entry["utt_id"],
-            "mel": torch.from_numpy(mel),
-            "ph_ids": torch.from_numpy(ph_ids),
-            "ph_pos": torch.from_numpy(ph_pos),
-            "ph_dur_log": torch.from_numpy(ph_dur_log),
-            "controls": torch.from_numpy(controls),
+            "utt_id": item["utt_id"],
+            "mel": torch.from_numpy(np.array(mel, copy=True)),
+            "ph_ids": torch.from_numpy(np.array(ph_ids, copy=True)),
+            "ph_pos": torch.from_numpy(np.array(ph_pos, copy=True)),
+            "ph_dur_log": torch.from_numpy(np.array(ph_dur_log, copy=True)),
+            "controls": torch.from_numpy(np.array(controls, copy=True)),
             "length": int(mel.shape[1]),
         }
 
