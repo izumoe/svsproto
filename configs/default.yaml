@@ -1,0 +1,48 @@
+audio:
+  sample_rate: 44100
+  n_fft: 2048
+  win_size: 2048
+  hop_size: 512
+  n_mels: 128
+  fmin: 40.0
+  fmax: 16000.0
+  mel_base: "e"
+  mel_scale: "slaney"
+  mel_clip_val: 1.0e-5
+
+features:
+  f0_backend: "auto"
+  f0_min: 65.0
+  f0_max: 1100.0
+  energy_min_db: -80.0
+  energy_max_db: 0.0
+  tension_min: -8.0
+  tension_max: 4.0
+
+model:
+  cond_dim: 256
+  hidden_dim: 256
+  cond_layers: 2
+  cond_kernel_size: 5
+  num_layers: 10
+  kernel_size: 7
+  mlp_ratio: 3.0
+  n_controls: 5
+  cond_drop_prob: 0.0
+  time_sampling: "logit_normal"
+
+train:
+  batch_size: 16
+  max_frames: 512
+  lr: 3.0e-4
+  weight_decay: 1.0e-4
+  warmup_steps: 500
+  total_steps: 30000
+  grad_clip: 1.0
+  ema_decay: 0.999
+  val_every: 500
+  save_every: 2000
+  log_every: 50
+  num_workers: 2
+  amp: true
+  seed: 42

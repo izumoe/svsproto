@@ -1,0 +1,18 @@
+{
+  "phonemes": [
+    {"ph": "SP", "dur": 0.15, "note": null},
+    {"ph": "l", "dur": 0.12, "note": "C4"},
+    {"ph": "a", "dur": 0.55, "note": "C4"},
+    {"ph": "d", "dur": 0.10, "note": "E4"},
+    {"ph": "i", "dur": 0.55, "note": "E4"},
+    {"ph": "s", "dur": 0.15, "note": null},
+    {"ph": "o", "dur": 0.65, "note": "G4"},
+    {"ph": "AP", "dur": 0.20, "note": null}
+  ],
+  "curves": {
+    "energy_db": [[0.0, -24.0], [0.5, -16.0], [1.5, -14.0], [2.2, -20.0]],
+    "breathiness": [[0.0, 0.10], [1.6, 0.15], [2.2, 0.35]],
+    "tension": [[0.0, -2.5], [1.5, -1.2], [2.2, -2.0]],
+    "f0_shift_semitones": 0.0
+  }
+}
