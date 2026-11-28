@@ -50,6 +50,9 @@ class ModelConfig:
     n_controls: int = 5  # [log_f0, uv, energy, breathiness, tension]
     cond_drop_prob: float = 0.0
     time_sampling: str = "logit_normal"  # "logit_normal" | "uniform"
+    dilations: list[int] = field(default_factory=lambda: [1])
+    mel_recon_weight: float = 0.0
+    high_freq_weight: float = 1.0
 
 
 @dataclass

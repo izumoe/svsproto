@@ -44,10 +44,16 @@ class ConvNeXtBlock1D(nn.Module):
         kernel_size: int = 7,
         mlp_ratio: float = 3.0,
         cond_dim: int | None = None,
+        dilation: int = 1,
     ) -> None:
         super().__init__()
         self.dwconv = nn.Conv1d(
-            dim, dim, kernel_size=kernel_size, padding=kernel_size // 2, groups=dim
+            dim,
+            dim,
+            kernel_size=kernel_size,
+            padding=(kernel_size // 2) * dilation,
+            dilation=dilation,
+            groups=dim,
         )
         self.norm = nn.LayerNorm(dim, eps=1e-6)
         hidden = int(dim * mlp_ratio)
@@ -81,8 +87,10 @@ class VelocityNet(nn.Module):
         num_layers: int = 10,
         kernel_size: int = 7,
         mlp_ratio: float = 3.0,
+        dilations: list[int] | None = None,
     ) -> None:
         super().__init__()
+        dils = dilations if dilations else [1]
         self.time_emb = SinusoidalTimeEmbedding(hidden_dim)
         self.in_proj = nn.Conv1d(n_mels + cond_dim, hidden_dim, kernel_size=1)
         self.blocks = nn.ModuleList(
@@ -92,8 +100,9 @@ class VelocityNet(nn.Module):
                     kernel_size=kernel_size,
                     mlp_ratio=mlp_ratio,
                     cond_dim=hidden_dim,
+                    dilation=int(dils[i % len(dils)]),
                 )
-                for _ in range(num_layers)
+                for i in range(num_layers)
             ]
         )
         self.out_norm = nn.LayerNorm(hidden_dim, eps=1e-6)

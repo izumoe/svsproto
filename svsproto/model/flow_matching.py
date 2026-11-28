@@ -32,7 +32,11 @@ class RectifiedFlowAcousticModel(nn.Module):
             num_layers=cfg.num_layers,
             kernel_size=cfg.kernel_size,
             mlp_ratio=cfg.mlp_ratio,
+            dilations=cfg.dilations,
         )
+        freq_w = torch.linspace(1.0, float(cfg.high_freq_weight), n_mels, dtype=torch.float32)
+        freq_w = freq_w / freq_w.mean().clamp(min=1e-6)
+        self.register_buffer("freq_weights", freq_w.view(1, n_mels, 1), persistent=False)
 
     def _sample_timesteps(self, batch_size: int, device: torch.device) -> torch.Tensor:
         if self.cfg.time_sampling == "logit_normal":
@@ -71,10 +75,36 @@ class RectifiedFlowAcousticModel(nn.Module):
 
         mask_f = mask[:, None, :].to(v_pred.dtype)
         denom = mask_f.sum() * self.n_mels + 1e-8
-        l1 = (torch.abs(v_pred - v_target) * mask_f).sum() / denom
-        mse = (((v_pred - v_target) ** 2) * mask_f).sum() / denom
+        fw = self.freq_weights.to(v_pred.dtype)
+        l1 = (torch.abs(v_pred - v_target) * fw * mask_f).sum() / denom
+        mse = (((v_pred - v_target) ** 2) * fw * mask_f).sum() / denom
         loss = l1 + 0.5 * mse
-        return loss, {"loss": float(loss.detach()), "l1": float(l1.detach()), "mse": float(mse.detach())}
+        metrics = {"loss": float(loss.detach()), "l1": float(l1.detach()), "mse": float(mse.detach())}
+
+        if self.cfg.mel_recon_weight > 0.0:
+            x_1_hat = x_t + (1.0 - t_view) * v_pred
+            t_w = t_view.to(v_pred.dtype)
+            # Temporal delta L1 sharpens consonant onsets/transients; spectral delta preserves harmonic structure
+            if mel.shape[2] > 1:
+                pair_mask = (mask[:, 1:] & mask[:, :-1])[:, None, :].to(v_pred.dtype)
+                pair_denom = pair_mask.sum() * self.n_mels + 1e-8
+                dt_pred = x_1_hat[:, :, 1:] - x_1_hat[:, :, :-1]
+                dt_true = mel[:, :, 1:] - mel[:, :, :-1]
+                time_delta_l1 = (t_w * torch.abs(dt_pred - dt_true) * pair_mask).sum() / pair_denom
+            else:
+                time_delta_l1 = v_pred.new_tensor(0.0)
+
+            df_pred = x_1_hat[:, 1:, :] - x_1_hat[:, :-1, :]
+            df_true = mel[:, 1:, :] - mel[:, :-1, :]
+            freq_denom = mask_f.sum() * max(1, self.n_mels - 1) + 1e-8
+            freq_delta_l1 = (t_w * torch.abs(df_pred - df_true) * mask_f).sum() / freq_denom
+
+            recon = 0.5 * (time_delta_l1 + freq_delta_l1)
+            loss = loss + self.cfg.mel_recon_weight * recon
+            metrics["loss"] = float(loss.detach())
+            metrics["recon"] = float(recon.detach())
+
+        return loss, metrics
 
     @torch.no_grad()
     def sample(
