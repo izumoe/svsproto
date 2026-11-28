@@ -24,6 +24,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=7.4.0"]
+trackio = ["trackio>=0.1.0"]
 
 [dependency-groups]
 dev = ["pytest>=7.4.0"]

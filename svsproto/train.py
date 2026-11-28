@@ -69,6 +69,30 @@ def _create_tb_writer(tb_dir: Path) -> Any | None:
     return SummaryWriter(log_dir=str(tb_dir))
 
 
+def _init_trackio(
+    project: str | None,
+    space_id: str | None,
+    run_name: str | None,
+    cfg: Config,
+) -> Any | None:
+    if not project:
+        return None
+    try:
+        import trackio
+    except ImportError as exc:
+        raise ImportError(
+            "Install trackio with `pip install trackio` to use --trackio-project."
+        ) from exc
+
+    init_kwargs: dict[str, Any] = {"project": project, "config": cfg.to_dict()}
+    if run_name:
+        init_kwargs["name"] = run_name
+    if space_id:
+        init_kwargs["space_id"] = space_id
+    trackio.init(**init_kwargs)
+    return trackio
+
+
 def _controls_to_f0_hz(controls_norm: np.ndarray, stats: FeatureStats) -> np.ndarray:
     """Recover F0 in Hz from normalized `[5, T]` controls."""
     log_f0 = controls_norm[0] * stats.ctrl_std[0] + stats.ctrl_mean[0]
@@ -88,6 +112,7 @@ def evaluate_and_render(
     step: int,
     vocoder: NsfHifiGanVocoder | None = None,
     writer: Any | None = None,
+    trackio_mod: Any | None = None,
 ) -> dict[str, float]:
     ema_model.eval()
     total_flow_loss = 0.0
@@ -138,6 +163,11 @@ def evaluate_and_render(
         save_audio(sample_dir / "gt_vocoder.wav", gt_wav, cfg.audio.sample_rate)
         if writer is not None:
             writer.add_audio("val/gt_vocoder", torch.from_numpy(gt_wav).unsqueeze(0), step, sample_rate=cfg.audio.sample_rate)
+        trackio_audio: dict[str, Any] = {}
+        if trackio_mod is not None:
+            trackio_audio["val/gt_vocoder"] = trackio_mod.Audio(
+                gt_wav, sample_rate=cfg.audio.sample_rate, format="wav"
+            )
 
         ph_ids_1 = sample_batch["ph_ids"][:1, :t_len].to(device)
         ph_pos_1 = sample_batch["ph_pos"][:1, :t_len].to(device)
@@ -156,6 +186,10 @@ def evaluate_and_render(
             save_audio(sample_dir / f"pred_{n_steps}step.wav", pred_wav, cfg.audio.sample_rate)
             if writer is not None:
                 writer.add_audio(f"val/pred_{n_steps}step", torch.from_numpy(pred_wav).unsqueeze(0), step, sample_rate=cfg.audio.sample_rate)
+            if trackio_mod is not None:
+                trackio_audio[f"val/pred_{n_steps}step"] = trackio_mod.Audio(
+                    pred_wav, sample_rate=cfg.audio.sample_rate, format="wav"
+                )
 
         # Independent slider sweeps at 4 steps
         sweeps = [
@@ -175,6 +209,12 @@ def evaluate_and_render(
             save_audio(sample_dir / f"sweep_{label}.wav", sw_wav, cfg.audio.sample_rate)
             if writer is not None:
                 writer.add_audio(f"val/sweep_{label}", torch.from_numpy(sw_wav).unsqueeze(0), step, sample_rate=cfg.audio.sample_rate)
+            if trackio_mod is not None:
+                trackio_audio[f"val/sweep_{label}"] = trackio_mod.Audio(
+                    sw_wav, sample_rate=cfg.audio.sample_rate, format="wav"
+                )
+        if trackio_mod is not None and trackio_audio:
+            trackio_mod.log(trackio_audio, step=step)
 
     ema_model.train()
     return metrics
@@ -217,6 +257,9 @@ def train(
     vocoder_dir: Path | None = None,
     device_str: str = "auto",
     cache_in_ram: bool = True,
+    trackio_project: str | None = None,
+    trackio_space: str | None = None,
+    trackio_run: str | None = None,
 ) -> Path:
     set_seed(cfg.train.seed)
     if device_str == "auto":
@@ -301,6 +344,7 @@ def train(
     ckpt_dir.mkdir(parents=True, exist_ok=True)
     metrics_path = out_dir / "metrics.jsonl"
     writer = _create_tb_writer(out_dir / "tb")
+    trackio_mod = _init_trackio(trackio_project, trackio_space, trackio_run, cfg)
 
     train_iter = iter(train_loader)
     model.train()
@@ -362,10 +406,30 @@ def train(
                     writer.add_scalar("train/l1", loss_info["l1"], step)
                     writer.add_scalar("train/mse", loss_info["mse"], step)
                     writer.add_scalar("train/lr", lr_cur, step)
+                if trackio_mod is not None:
+                    trackio_mod.log(
+                        {
+                            "train/loss": loss_info["loss"],
+                            "train/l1": loss_info["l1"],
+                            "train/mse": loss_info["mse"],
+                            "train/lr": lr_cur,
+                            "train/steps_per_sec": round(steps_per_sec, 4),
+                        },
+                        step=step,
+                    )
 
             if step % cfg.train.val_every == 0 or step == cfg.train.total_steps:
                 val_metrics = evaluate_and_render(
-                    ema_model, val_loader, stats, cfg, device, out_dir, step, vocoder=vocoder, writer=writer
+                    ema_model,
+                    val_loader,
+                    stats,
+                    cfg,
+                    device,
+                    out_dir,
+                    step,
+                    vocoder=vocoder,
+                    writer=writer,
+                    trackio_mod=trackio_mod,
                 )
                 print(
                     f"[VAL step={step:06d}] flow_loss={val_metrics['val_flow_loss']:.4f} "
@@ -379,6 +443,16 @@ def train(
                     writer.add_scalar("val/mel_l1_2step", val_metrics["val_mel_l1_2step"], step)
                     writer.add_scalar("val/mel_l1_4step", val_metrics["val_mel_l1_4step"], step)
                     writer.add_scalar("val/mel_l1_8step", val_metrics["val_mel_l1_8step"], step)
+                if trackio_mod is not None:
+                    trackio_mod.log(
+                        {
+                            "val/flow_loss": val_metrics["val_flow_loss"],
+                            "val/mel_l1_2step": val_metrics["val_mel_l1_2step"],
+                            "val/mel_l1_4step": val_metrics["val_mel_l1_4step"],
+                            "val/mel_l1_8step": val_metrics["val_mel_l1_8step"],
+                        },
+                        step=step,
+                    )
                 if val_metrics["val_flow_loss"] < best_val_loss:
                     best_val_loss = val_metrics["val_flow_loss"]
                     save_checkpoint(
@@ -403,6 +477,8 @@ def train(
     finally:
         if writer is not None:
             writer.close()
+        if trackio_mod is not None:
+            trackio_mod.finish()
 
     return ckpt_dir / "best.pt" if (ckpt_dir / "best.pt").exists() else ckpt_dir / "latest.pt"
 
@@ -418,6 +494,9 @@ def main() -> None:
     parser.add_argument("--batch-size", type=int, default=0, help="Override batch_size")
     parser.add_argument("--num-workers", type=int, default=None)
     parser.add_argument("--no-cache-in-ram", action="store_true", help="Read .npz files from disk every step")
+    parser.add_argument("--trackio-project", type=str, default=None, help="Optional Trackio project name")
+    parser.add_argument("--trackio-space", type=str, default=None, help="Optional HF Space ID for Trackio sync")
+    parser.add_argument("--trackio-run", type=str, default=None, help="Optional Trackio run name")
     parser.add_argument("--device", type=str, default="auto")
     args = parser.parse_args()
 
@@ -437,6 +516,9 @@ def main() -> None:
         vocoder_dir=args.vocoder_dir,
         device_str=args.device,
         cache_in_ram=not args.no_cache_in_ram,
+        trackio_project=args.trackio_project,
+        trackio_space=args.trackio_space,
+        trackio_run=args.trackio_run,
     )
     print(f"Training complete. Best checkpoint: {best_ckpt}")
 
