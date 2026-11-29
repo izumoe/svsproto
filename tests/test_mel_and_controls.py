@@ -73,7 +73,8 @@ def test_control_disentanglement() -> None:
 
     b_c, t_c = extract_breathiness_and_tension(mag_c, f0_arr, sr, cfg.n_fft, cfg.fmax)
     b_b, t_b = extract_breathiness_and_tension(mag_b, f0_arr, sr, cfg.n_fft, cfg.fmax)
-    assert float(np.median(b_b)) > float(np.median(b_c)) + 0.15
+    assert float(np.min(b_c)) >= -30.0 and float(np.max(b_b)) <= 0.0
+    assert float(np.median(b_b)) > float(np.median(b_c)) + 6.0
     assert abs(float(np.median(t_b)) - float(np.median(t_c))) < 1.0
 
     # Tension increases for brighter harmonic tilt

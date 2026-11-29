@@ -124,8 +124,10 @@ def prepare_score_inputs(
 
     breathiness = _interp_curve(curves.get("breathiness"), frame_times, default_breath)
     breathiness = breathiness + breathiness_offset + float(curves.get("breathiness_offset", 0.0))
-    breathiness = np.where(f0_info["uv"] > 0.5, breathiness, 1.0)
-    breathiness = np.clip(breathiness, 0.0, 1.0).astype(np.float32)
+    breathiness = np.where(f0_info["uv"] > 0.5, breathiness, cfg.features.breathiness_max_db)
+    breathiness = np.clip(
+        breathiness, cfg.features.breathiness_min_db, cfg.features.breathiness_max_db
+    ).astype(np.float32)
 
     tension = _interp_curve(curves.get("tension"), frame_times, default_tension)
     tension = tension + tension_offset + float(curves.get("tension_offset", 0.0))

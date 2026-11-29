@@ -71,6 +71,8 @@ def extract_all(
         sr=acfg.sample_rate,
         n_fft=acfg.n_fft,
         fmax=acfg.fmax,
+        breath_min_db=fcfg.breathiness_min_db,
+        breath_max_db=fcfg.breathiness_max_db,
         tension_min=fcfg.tension_min,
         tension_max=fcfg.tension_max,
     )

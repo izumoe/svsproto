@@ -34,6 +34,8 @@ class FeatureConfig:
     f0_max: float = 1100.0
     energy_min_db: float = -80.0
     energy_max_db: float = 0.0
+    breathiness_min_db: float = -30.0
+    breathiness_max_db: float = 0.0
     tension_min: float = -8.0
     tension_max: float = 4.0
 

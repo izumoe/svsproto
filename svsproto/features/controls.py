@@ -38,13 +38,16 @@ def extract_breathiness_and_tension(
     sr: int,
     n_fft: int,
     fmax: float = 16000.0,
+    breath_min_db: float = -30.0,
+    breath_max_db: float = 0.0,
     tension_min: float = -8.0,
     tension_max: float = 4.0,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Compute disentangled breathiness and tension curves from STFT magnitude + F0.
 
-    - Breathiness (`[0, 1]`): ratio of aperiodic (inter-harmonic) energy to total energy
-      above 300 Hz on voiced frames, and `1.0` on unvoiced frames.
+    - Breathiness (`[breath_min_db, breath_max_db]` dB): log aperiodic-to-harmonic energy ratio
+      `10 * log10((E_aper + eps) / (E_harm + eps))` over `1000-8000` Hz on voiced frames,
+      and `breath_max_db` on unvoiced frames.
     - Tension (`[tension_min, tension_max]`): spectral tilt `log(E_high) - log(E_low)`
       between `[1500, 6000]` Hz and `[80, 1000]` Hz, computed strictly over harmonic bins
       on voiced frames so breath noise does not leak into tension.
@@ -59,11 +62,11 @@ def extract_breathiness_and_tension(
     freqs = np.fft.rfftfreq(n_fft, d=1.0 / sr).astype(np.float32)
     df = float(sr) / float(n_fft)
 
-    breath_mask_freq = (freqs >= 300.0) & (freqs <= fmax)
+    breath_mask_freq = (freqs >= 1000.0) & (freqs <= min(8000.0, fmax))
     low_band = (freqs >= 80.0) & (freqs <= 1000.0)
     high_band = (freqs >= 1500.0) & (freqs <= min(6000.0, fmax))
 
-    breathiness = np.ones(n_frames, dtype=np.float32)
+    breathiness = np.full(n_frames, breath_max_db, dtype=np.float32)
     tension = np.zeros(n_frames, dtype=np.float32)
     voiced = f0 > 0.0
 
@@ -82,7 +85,7 @@ def extract_breathiness_and_tension(
 
             e_harm = float(np.sum(p_t[harm_mask & breath_mask_freq]))
             e_aper = float(np.sum(p_t[(~harm_mask) & breath_mask_freq]))
-            breathiness[t] = e_aper / (e_harm + e_aper + 1e-8)
+            breathiness[t] = 10.0 * np.log10((e_aper + 1e-8) / (e_harm + 1e-8))
 
             # Evaluate spectral tilt on noise-subtracted harmonic energy so breath noise
             # falling inside harmonic comb bins does not bias tension.
@@ -108,14 +111,14 @@ def extract_breathiness_and_tension(
 
             tension[t] = np.log(e_high + 1e-6) - np.log(e_low + 1e-6)
         else:
-            breathiness[t] = 1.0
+            breathiness[t] = breath_max_db
             e_low = float(np.sum(p_t[low_band]))
             e_high = float(np.sum(p_t[high_band]))
             tension[t] = np.log(e_high + 1e-6) - np.log(e_low + 1e-6)
 
     if np.any(voiced):
         voiced_b = median_filter(breathiness[voiced], size=3, mode="nearest")
-        breathiness[voiced] = np.clip(voiced_b, 0.0, 1.0)
+        breathiness[voiced] = np.clip(voiced_b, breath_min_db, breath_max_db)
 
     tension = np.clip(tension, tension_min, tension_max).astype(np.float32)
     return breathiness.astype(np.float32), tension

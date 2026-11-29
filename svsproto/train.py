@@ -238,16 +238,17 @@ def evaluate_and_render(
             if _save_mel_diff_png(diff_png, mel_gt, pred_4_mel) and trackio_mod is not None:
                 trackio_media["val/mel_diff"] = trackio_mod.Image(str(diff_png))
 
-        # Independent slider sweeps at 4 steps
+        # Independent slider sweeps at 4 steps (masked to voiced frames so unvoiced/pause stays clean)
+        uv_mask = (ctrl_1[:, 1:2, :] > 0.5).to(ctrl_1.dtype)
         sweeps = [
             ("pitch_+3st", 0, (3.0 / 12.0) / stats.ctrl_std[0], 3.0),
-            ("breathiness_+0.1", 3, 0.1 / stats.ctrl_std[3], 0.0),
+            ("breathiness_+6dB", 3, 6.0 / stats.ctrl_std[3], 0.0),
             ("tension_+1.5", 4, 1.5 / stats.ctrl_std[4], 0.0),
         ]
         sweep_wavs: dict[str, np.ndarray] = {}
         for label, c_idx, delta_norm, semi in sweeps:
             sw_ctrl = ctrl_1.clone()
-            sw_ctrl[:, c_idx, :] = sw_ctrl[:, c_idx, :] + float(delta_norm)
+            sw_ctrl[:, c_idx : c_idx + 1, :] = sw_ctrl[:, c_idx : c_idx + 1, :] + float(delta_norm) * uv_mask
             sw_norm = ema_model.sample(
                 ph_ids_1, ph_pos_1, ph_dur_1, sw_ctrl, steps=4, solver="euler", noise=noise_1
             )
@@ -263,16 +264,24 @@ def evaluate_and_render(
                     sw_wav, sample_rate=cfg.audio.sample_rate, format="wav"
                 )
 
-        if pred_4_wav is not None and "breathiness_+0.1" in sweep_wavs and "tension_+1.5" in sweep_wavs:
+        if pred_4_wav is not None and "breathiness_+6dB" in sweep_wavs and "tension_+1.5" in sweep_wavs:
             def _extract_bt(wav_arr: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
                 _, mag = compute_mel_and_mag(wav_arr, cfg.audio)
                 n_cmp = min(mag.shape[1], f0_gt.shape[0])
                 return extract_breathiness_and_tension(
-                    mag[:, :n_cmp], f0_gt[:n_cmp], cfg.audio.sample_rate, cfg.audio.n_fft, cfg.audio.fmax
+                    mag[:, :n_cmp],
+                    f0_gt[:n_cmp],
+                    cfg.audio.sample_rate,
+                    cfg.audio.n_fft,
+                    cfg.audio.fmax,
+                    breath_min_db=cfg.features.breathiness_min_db,
+                    breath_max_db=cfg.features.breathiness_max_db,
+                    tension_min=cfg.features.tension_min,
+                    tension_max=cfg.features.tension_max,
                 )
 
             b_base, t_base = _extract_bt(pred_4_wav)
-            b_sw_b, t_sw_b = _extract_bt(sweep_wavs["breathiness_+0.1"])
+            b_sw_b, t_sw_b = _extract_bt(sweep_wavs["breathiness_+6dB"])
             b_sw_t, t_sw_t = _extract_bt(sweep_wavs["tension_+1.5"])
             n_cmp = min(b_base.shape[0], b_sw_b.shape[0], b_sw_t.shape[0])
             voiced = f0_gt[:n_cmp] > 0.0

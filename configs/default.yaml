@@ -16,6 +16,8 @@ features:
   f0_max: 1100.0
   energy_min_db: -80.0
   energy_max_db: 0.0
+  breathiness_min_db: -30.0
+  breathiness_max_db: 0.0
   tension_min: -8.0
   tension_max: 4.0
 
