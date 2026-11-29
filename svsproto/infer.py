@@ -164,6 +164,7 @@ def synthesize_from_score(
     tension_offset: float = 0.0,
     seed: int = 0,
     device_str: str = "cpu",
+    cfg_scale: float | None = None,
 ) -> Path:
     if (ckpt_path is None) == (onnx_path is None):
         raise ValueError("Provide exactly one of --ckpt or --onnx.")
@@ -197,6 +198,7 @@ def synthesize_from_score(
                 steps=steps,
                 solver=solver,
                 noise=torch.from_numpy(noise).to(device),
+                cfg_scale=cfg_scale,
             )
         mel = stats.denormalize_mel(mel_norm[0].cpu().numpy())
     else:
@@ -250,6 +252,7 @@ def main() -> None:
     parser.add_argument("--tension-offset", type=float, default=0.0)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--device", type=str, default="cpu")
+    parser.add_argument("--cfg-scale", type=float, default=None)
     args = parser.parse_args()
 
     with open(args.score, "r", encoding="utf-8") as f:
@@ -270,6 +273,7 @@ def main() -> None:
         tension_offset=args.tension_offset,
         seed=args.seed,
         device_str=args.device,
+        cfg_scale=args.cfg_scale,
     )
     print(f"Synthesized {out_path}")
 

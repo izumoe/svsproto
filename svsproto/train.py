@@ -148,6 +148,7 @@ def evaluate_and_render(
     low_l1: list[float] = []
     high_l1: list[float] = []
     sample_batch: dict[str, Any] | None = None
+    val_cfg_scale = cfg.model.cfg_scale if cfg.model.cond_drop_prob > 0.0 else 1.0
 
     for b_idx, batch in enumerate(val_loader):
         mel = batch["mel"].to(device)
@@ -171,7 +172,14 @@ def evaluate_and_render(
             denom = mask_f.sum() * n_mels + 1e-8
             for n_steps in (2, 4, 8):
                 pred = ema_model.sample(
-                    ph_ids, ph_pos, ph_dur_log, controls, steps=n_steps, solver="euler", noise=fixed_noise
+                    ph_ids,
+                    ph_pos,
+                    ph_dur_log,
+                    controls,
+                    steps=n_steps,
+                    solver="euler",
+                    noise=fixed_noise,
+                    cfg_scale=val_cfg_scale,
                 )
                 abs_err = torch.abs(pred - mel) * mask_f
                 step_l1[n_steps].append(float(abs_err.sum() / denom))
@@ -218,7 +226,14 @@ def evaluate_and_render(
         pred_4_wav: np.ndarray | None = None
         for n_steps in (2, 4, 8):
             pred_norm = ema_model.sample(
-                ph_ids_1, ph_pos_1, ph_dur_1, ctrl_1, steps=n_steps, solver="euler", noise=noise_1
+                ph_ids_1,
+                ph_pos_1,
+                ph_dur_1,
+                ctrl_1,
+                steps=n_steps,
+                solver="euler",
+                noise=noise_1,
+                cfg_scale=val_cfg_scale,
             )
             pred_mel = stats.denormalize_mel(pred_norm[0].cpu().numpy())
             pred_wav = vocoder.infer(pred_mel, f0_gt)
@@ -232,6 +247,26 @@ def evaluate_and_render(
                 trackio_media[f"val/pred_{n_steps}step"] = trackio_mod.Audio(
                     pred_wav, sample_rate=cfg.audio.sample_rate, format="wav"
                 )
+
+        pred_mid_norm = ema_model.sample(
+            ph_ids_1,
+            ph_pos_1,
+            ph_dur_1,
+            ctrl_1,
+            steps=8,
+            solver="midpoint",
+            noise=noise_1,
+            cfg_scale=val_cfg_scale,
+        )
+        pred_mid_mel = stats.denormalize_mel(pred_mid_norm[0].cpu().numpy())
+        pred_mid_wav = vocoder.infer(pred_mid_mel, f0_gt)
+        save_audio(sample_dir / "pred_8step_midpoint.wav", pred_mid_wav, cfg.audio.sample_rate)
+        if writer is not None:
+            writer.add_audio("val/pred_8step_midpoint", torch.from_numpy(pred_mid_wav).unsqueeze(0), step, sample_rate=cfg.audio.sample_rate)
+        if trackio_mod is not None:
+            trackio_media["val/pred_8step_midpoint"] = trackio_mod.Audio(
+                pred_mid_wav, sample_rate=cfg.audio.sample_rate, format="wav"
+            )
 
         if pred_4_mel is not None:
             diff_png = sample_dir / "mel_diff.png"
@@ -250,7 +285,14 @@ def evaluate_and_render(
             sw_ctrl = ctrl_1.clone()
             sw_ctrl[:, c_idx : c_idx + 1, :] = sw_ctrl[:, c_idx : c_idx + 1, :] + float(delta_norm) * uv_mask
             sw_norm = ema_model.sample(
-                ph_ids_1, ph_pos_1, ph_dur_1, sw_ctrl, steps=4, solver="euler", noise=noise_1
+                ph_ids_1,
+                ph_pos_1,
+                ph_dur_1,
+                sw_ctrl,
+                steps=4,
+                solver="euler",
+                noise=noise_1,
+                cfg_scale=val_cfg_scale,
             )
             sw_mel = stats.denormalize_mel(sw_norm[0].cpu().numpy())
             sw_f0 = np.where(f0_gt > 0, f0_gt * (2.0 ** (semi / 12.0)), 0.0).astype(np.float32)

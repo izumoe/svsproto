@@ -53,8 +53,11 @@ class ModelConfig:
     cond_drop_prob: float = 0.0
     time_sampling: str = "logit_normal"  # "logit_normal" | "uniform"
     dilations: list[int] = field(default_factory=lambda: [1])
+    flow_loss_type: str = "l1_mse"  # "l1_mse" | "mse"
     mel_recon_weight: float = 0.0
+    mel_recon_min_t: float = 0.0
     high_freq_weight: float = 1.0
+    cfg_scale: float = 1.0
 
 
 @dataclass

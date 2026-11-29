@@ -28,6 +28,7 @@ def export_and_benchmark(
     benchmark_sec: float = 5.0,
     iters: int = 10,
     num_threads: int = 0,
+    cfg_scale: float | None = None,
 ) -> dict[str, Any]:
     """Export EMA acoustic model to ONNX, verify parity against PyTorch, and benchmark CPU RTF."""
     ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
@@ -44,6 +45,7 @@ def export_and_benchmark(
         mel_std=torch.from_numpy(stats.mel_std),
         steps=steps,
         solver=solver,
+        cfg_scale=cfg_scale,
     ).eval()
 
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -136,6 +138,7 @@ def export_and_benchmark(
     result: dict[str, Any] = {
         "onnx_path": str(onnx_path),
         "meta_path": str(meta_path),
+        "cfg_scale": wrapper.cfg_scale,
         "max_abs_diff": max_abs_diff,
         "benchmark_sec": benchmark_sec,
         "n_frames": t_bench,
@@ -175,6 +178,7 @@ def main() -> None:
     parser.add_argument("--benchmark-sec", type=float, default=5.0)
     parser.add_argument("--iters", type=int, default=10)
     parser.add_argument("--threads", type=int, default=0)
+    parser.add_argument("--cfg-scale", type=float, default=None)
     args = parser.parse_args()
 
     res = export_and_benchmark(
@@ -186,6 +190,7 @@ def main() -> None:
         benchmark_sec=args.benchmark_sec,
         iters=args.iters,
         num_threads=args.threads,
+        cfg_scale=args.cfg_scale,
     )
     print(f"Exported ONNX: {res['onnx_path']}")
     print(f"PyTorch vs ONNX max_abs_diff: {res['max_abs_diff']:.2e}")
