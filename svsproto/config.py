@@ -42,17 +42,20 @@ class FeatureConfig:
 
 @dataclass
 class ModelConfig:
+    backbone: str = "convnext"  # "convnext" | "dit"
     cond_dim: int = 256
     hidden_dim: int = 256
     cond_layers: int = 2
     cond_kernel_size: int = 5
     num_layers: int = 10
+    num_heads: int = 6
     kernel_size: int = 7
     mlp_ratio: float = 3.0
     n_controls: int = 5  # [log_f0, uv, energy, breathiness, tension]
     cond_drop_prob: float = 0.0
     time_sampling: str = "logit_normal"  # "logit_normal" | "uniform"
     dilations: list[int] = field(default_factory=lambda: [1])
+    use_2d_stem: bool = False
     flow_loss_type: str = "l1_mse"  # "l1_mse" | "mse"
     mel_recon_weight: float = 0.0
     mel_recon_min_t: float = 0.0

@@ -14,7 +14,7 @@ from svsproto.config import Config, load_config
 from svsproto.features.extract import extract_all
 from svsproto.features.f0 import extract_f0
 from svsproto.features.mel import compute_mel_and_mag, load_audio, save_audio
-from svsproto.vocoder.nsf_hifigan import NsfHifiGanVocoder, download_openvpi_vocoder
+from svsproto.vocoder.nsf_hifigan import VOCODER_PRESETS, NsfHifiGanVocoder, download_openvpi_vocoder
 
 
 def _make_vocal_like_clip(
@@ -106,13 +106,25 @@ def main() -> int:
     parser.add_argument("--wavs", type=Path, nargs="*", default=None, help="Optional input wav paths")
     parser.add_argument("--vocoder-dir", type=Path, default=Path("pretrained/nsf_hifigan_44.1k"))
     parser.add_argument("--out-dir", type=Path, default=Path("outputs/roundtrip"))
+    parser.add_argument(
+        "--vocoder-preset",
+        type=str,
+        default="nsf_hifigan_2024",
+        choices=list(VOCODER_PRESETS.keys()),
+    )
+    parser.add_argument(
+        "--device",
+        type=str,
+        default="cpu",
+        choices=["cpu", "auto", "cuda", "coreml", "dml"],
+    )
     parser.add_argument("--config", type=Path, default=Path("configs/default.yaml"))
     parser.add_argument("--f0-backend", type=str, default="auto", choices=["auto", "fcpe", "pyin"])
     args = parser.parse_args()
 
     cfg = load_config(args.config) if args.config.exists() else Config()
-    download_openvpi_vocoder(args.vocoder_dir)
-    vocoder = NsfHifiGanVocoder(args.vocoder_dir, device="cpu")
+    download_openvpi_vocoder(args.vocoder_dir, preset=args.vocoder_preset)
+    vocoder = NsfHifiGanVocoder(args.vocoder_dir, device=args.device)
     vocoder.validate_audio_config(cfg.audio)
 
     wav_paths = args.wavs if args.wavs else build_default_test_clips(args.out_dir, cfg.audio.sample_rate)

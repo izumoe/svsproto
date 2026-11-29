@@ -7,7 +7,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from svsproto.config import ModelConfig
-from svsproto.model.backbone import VelocityNet
+from svsproto.model.backbone import DiTVelocityNet, VelocityNet
 from svsproto.model.conditioning import ConditioningEncoder
 
 
@@ -25,15 +25,28 @@ class RectifiedFlowAcousticModel(nn.Module):
             num_layers=cfg.cond_layers,
             kernel_size=cfg.cond_kernel_size,
         )
-        self.velocity_net = VelocityNet(
-            n_mels=n_mels,
-            cond_dim=cfg.cond_dim,
-            hidden_dim=cfg.hidden_dim,
-            num_layers=cfg.num_layers,
-            kernel_size=cfg.kernel_size,
-            mlp_ratio=cfg.mlp_ratio,
-            dilations=cfg.dilations,
-        )
+        if cfg.backbone == "convnext":
+            self.velocity_net: nn.Module = VelocityNet(
+                n_mels=n_mels,
+                cond_dim=cfg.cond_dim,
+                hidden_dim=cfg.hidden_dim,
+                num_layers=cfg.num_layers,
+                kernel_size=cfg.kernel_size,
+                mlp_ratio=cfg.mlp_ratio,
+                dilations=cfg.dilations,
+            )
+        elif cfg.backbone == "dit":
+            self.velocity_net = DiTVelocityNet(
+                n_mels=n_mels,
+                cond_dim=cfg.cond_dim,
+                hidden_dim=cfg.hidden_dim,
+                num_layers=cfg.num_layers,
+                num_heads=cfg.num_heads,
+                mlp_ratio=cfg.mlp_ratio,
+                use_2d_stem=cfg.use_2d_stem,
+            )
+        else:
+            raise ValueError(f"Unsupported backbone={cfg.backbone!r}; expected 'convnext' or 'dit'.")
         freq_w = torch.linspace(1.0, float(cfg.high_freq_weight), n_mels, dtype=torch.float32)
         freq_w = freq_w / freq_w.mean().clamp(min=1e-6)
         self.register_buffer("freq_weights", freq_w.view(1, n_mels, 1), persistent=False)
